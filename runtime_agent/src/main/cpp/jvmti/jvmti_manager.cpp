@@ -169,7 +169,7 @@ std::string JVMTIManager::GetDiagnostics() const {
   if (jvmti_env_ != nullptr) {
     jint major = 0;
     jint minor = 0;
-    jvmtiError ver_err = jvmti_env_->GetVersionNumber(&major, &minor);
+    jvmtiError ver_err = jvmti_env_->functions->GetVersionNumber(jvmti_env_, &major, &minor);
     if (ver_err == JVMTI_ERROR_NONE) {
       out << "JVMTI Version: " << major << "." << minor << "\n";
     } else {
@@ -184,7 +184,7 @@ std::string JVMTIManager::GetDiagnostics() const {
   if (jvmti_env_ != nullptr) {
     jvmtiCapabilities caps;
     std::memset(&caps, 0, sizeof(caps));
-    jvmtiError cap_err = jvmti_env_->GetCapabilities(&caps);
+    jvmtiError cap_err = jvmti_env_->functions->GetCapabilities(jvmti_env_, &caps);
     if (cap_err == JVMTI_ERROR_NONE) {
       out << "--- Available Capabilities ---\n";
       // Phase 1 capability (requested):
@@ -227,18 +227,20 @@ JvmtiErrorCode JVMTIManager::AddCapabilities() {
     return JvmtiErrorCode::kErrorNullJvmtiEnv;
   }
 
-  // Build the Phase-1 capability set.
+  // Build the Phase-2 capability set.
   //
-  // See the header file for full rationale. Summary:
+  // See the header file for full rationale.
   //   - can_access_local_variables: safe, universally supported, proves
   //     the capability mechanism works.
-  //   - Everything else: deferred to Phase 2.
+  //   - can_redefine_classes: required for class redefinition (hot reload).
   jvmtiCapabilities requested;
   std::memset(&requested, 0, sizeof(requested));
   requested.can_access_local_variables = 1;
+  requested.can_redefine_classes = 1;
 
-  LOGI("Requesting capabilities: can_access_local_variables=1");
-  jvmtiError err = jvmti_env_->AddCapabilities(&requested);
+  LOGI("Requesting capabilities: can_access_local_variables=1, "
+       "can_redefine_classes=1");
+  jvmtiError err = jvmti_env_->functions->AddCapabilities(jvmti_env_, &requested);
   if (err != JVMTI_ERROR_NONE) {
     LOGE("AddCapabilities failed: JVMTI error %d", static_cast<int>(err));
     return JvmtiErrorCode::kErrorAddCapabilitiesFailed;
@@ -249,12 +251,153 @@ JvmtiErrorCode JVMTIManager::AddCapabilities() {
   return JvmtiErrorCode::kSuccess;
 }
 
+// =========================================================================
+// Phase 2: Class Redefinition
+// =========================================================================
+
+JvmtiErrorCode JVMTIManager::RedefineClass(
+    const std::string& class_name,
+    const unsigned char* class_bytes,
+    jint class_bytes_len) {
+  // --- Precondition checks ---
+  if (!initialized_) {
+    LOGE("RedefineClass: JVMTIManager not initialized");
+    return JvmtiErrorCode::kErrorNotInitialized;
+  }
+  if (jvmti_env_ == nullptr) {
+    LOGE("RedefineClass: jvmti_env is null");
+    return JvmtiErrorCode::kErrorNullJvmtiEnv;
+  }
+  if (class_bytes == nullptr || class_bytes_len <= 0) {
+    LOGE("RedefineClass: invalid class_bytes (ptr=%p, len=%d)",
+         static_cast<const void*>(class_bytes), class_bytes_len);
+    return JvmtiErrorCode::kErrorInvalidClassBytes;
+  }
+
+  // --- Verify can_redefine_classes is available ---
+  jvmtiCapabilities caps;
+  std::memset(&caps, 0, sizeof(caps));
+  jvmtiError cap_err = jvmti_env_->functions->GetCapabilities(jvmti_env_, &caps);
+  if (cap_err != JVMTI_ERROR_NONE) {
+    LOGE("RedefineClass: GetCapabilities failed: %d",
+         static_cast<int>(cap_err));
+    return JvmtiErrorCode::kErrorRedefineNotSupported;
+  }
+  if (!caps.can_redefine_classes) {
+    LOGE("RedefineClass: can_redefine_classes not available on this device");
+    return JvmtiErrorCode::kErrorRedefineNotSupported;
+  }
+
+  // --- Build the JVMTI class definition ---
+  //
+  // ART's RedefineClasses expects the class name in JVM internal format
+  // (e.g. "com/example/Foo") and class bytes in DEX format.
+  //
+  // NOTE: class_name from the Kotlin layer uses '/' separators
+  // (JVM internal format). This is what ART expects.
+  jvmtiClassDefinition class_def;
+  class_def.klass = nullptr;
+  class_def.class_byte_count = static_cast<jint>(class_bytes_len);
+  // Cast away const: JVMTI does NOT modify class_bytes during redefinition,
+  // but the struct field is non-const for legacy reasons.
+  class_def.class_bytes = const_cast<unsigned char*>(class_bytes);
+
+  // --- Load the target class to get a jclass handle ---
+  //
+  // JVMTI RedefineClasses needs a jclass handle for the target.
+  // We use JNI to find the class by name.
+  JNIEnv* jni_env = nullptr;
+  jint get_env_result = java_vm_->GetEnv(
+      reinterpret_cast<void**>(&jni_env), JNI_VERSION_1_6);
+  if (get_env_result != JNI_OK || jni_env == nullptr) {
+    // If we're not on a JNI thread, try to attach.
+    // For most hot-reload calls, we'll be on a Java/Kotlin thread.
+    JavaVMAttachArgs attach_args;
+    attach_args.version = JNI_VERSION_1_6;
+    attach_args.name = const_cast<char*>("HotReloadAgent::RedefineClass");
+    attach_args.group = nullptr;
+    jint attach_result = java_vm_->AttachCurrentThread(
+        reinterpret_cast<JNIEnv**>(&jni_env), &attach_args);
+    if (attach_result != JNI_OK || jni_env == nullptr) {
+      LOGE("RedefineClass: cannot obtain JNIEnv (GetEnv=%d, Attach=%d)",
+           get_env_result, attach_result);
+      return JvmtiErrorCode::kErrorInternal;
+    }
+  }
+
+  // Convert class name to JNI FindClass format (replace '/' with '.'
+  // is NOT needed — FindClass works with both formats on Android).
+  // Actually FindClass expects binary name with '.' not '/'.
+  // But ClassLoader.loadClass works with both. Let's use a safer approach.
+  std::string dot_name = class_name;
+  for (char& c : dot_name) {
+    if (c == '/') c = '.';
+  }
+
+  jclass target_class = jni_env->FindClass(dot_name.c_str());
+  if (target_class == nullptr) {
+    LOGE("RedefineClass: FindClass('%s') failed", dot_name.c_str());
+    if (jni_env->ExceptionCheck()) {
+      jni_env->ExceptionDescribe();
+      jni_env->ExceptionClear();
+    }
+    return JvmtiErrorCode::kErrorClassNotFound;
+  }
+
+  class_def.klass = target_class;
+
+  // --- Call JVMTI RedefineClasses ---
+  LOGI("RedefineClass: redefining '%s' (%d bytes)...",
+       class_name.c_str(), class_bytes_len);
+  jvmtiError redefine_err = jvmti_env_->functions->RedefineClasses(jvmti_env_, 1, &class_def);
+
+  // Clean up the local JNI reference
+  jni_env->DeleteLocalRef(target_class);
+
+  if (redefine_err != JVMTI_ERROR_NONE) {
+    LOGE("RedefineClass: RedefineClasses failed: JVMTI error %d",
+         static_cast<int>(redefine_err));
+
+    // Map specific JVMTI errors to our error codes
+    switch (redefine_err) {
+      case JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED:
+        LOGE("  → Unsupported: method added (ART restriction).");
+        break;
+      case JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED:
+        LOGE("  → Unsupported: field/schema changed (ART restriction).");
+        break;
+      case JVMTI_ERROR_UNSUPPORTED_REDEFINITION_HIERARCHY_CHANGED:
+        LOGE("  → Unsupported: hierarchy changed (ART restriction).");
+        break;
+      case JVMTI_ERROR_UNSUPPORTED_REDEFINITION_CLASS_MODIFIERS_CHANGED:
+        LOGE("  → Unsupported: class modifiers changed (ART restriction).");
+        break;
+      case JVMTI_ERROR_NAMES_DONT_MATCH:
+        LOGE("  → Class name in bytes doesn't match target class.");
+        break;
+      case JVMTI_ERROR_INVALID_CLASS_FORMAT:
+        LOGE("  → Invalid DEX class format.");
+        break;
+      case JVMTI_ERROR_FAILS_VERIFICATION:
+        LOGE("  → Class verification failed.");
+        break;
+      default:
+        break;
+    }
+    return JvmtiErrorCode::kErrorRedefinitionFailed;
+  }
+
+  LOGI("RedefineClass: '%s' redefined successfully (%d bytes)",
+       class_name.c_str(), class_bytes_len);
+  return JvmtiErrorCode::kSuccess;
+}
+
 void JVMTIManager::LogCapabilities() const {
   if (jvmti_env_ == nullptr) return;
 
   jvmtiCapabilities caps;
   std::memset(&caps, 0, sizeof(caps));
-  jvmtiError err = jvmti_env_->GetCapabilities(&caps);
+  jvmtiError err = jvmti_env_->functions->GetCapabilities(jvmti_env_, &caps);
   if (err != JVMTI_ERROR_NONE) {
     LOGW("LogCapabilities: GetCapabilities failed: %d",
          static_cast<int>(err));

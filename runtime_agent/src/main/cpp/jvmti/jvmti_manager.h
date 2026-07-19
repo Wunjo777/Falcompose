@@ -37,7 +37,7 @@
 #define RUNTIME_AGENT_JVMTI_JVMTI_MANAGER_H_
 
 #include <jni.h>
-#include <jvmti.h>
+#include "jvmti.h"
 
 #include <string>
 
@@ -70,10 +70,11 @@ enum class JvmtiErrorCode : int32_t {
   kErrorNullJvmtiEnv         = -7,   // Internal: jvmti_env_ is null when it shouldn't be.
   kErrorNotSupported         = -8,   // Runtime does not support JVMTI (API < 26, etc.).
 
-  // TODO(Phase 2): Redefinition-specific errors.
-  // kErrorClassNotFound        = -10,
-  // kErrorRedefinitionFailed   = -11,
-  // kErrorInvalidClassBytes    = -12,
+  // Phase 2: Redefinition-specific errors.
+  kErrorClassNotFound         = -10,  // Target class not found by JVMTI/JNI.
+  kErrorRedefinitionFailed    = -11,  // jvmtiEnv->RedefineClasses() returned error.
+  kErrorInvalidClassBytes     = -12,  // class_bytes is null or zero-length.
+  kErrorRedefineNotSupported  = -13,  // can_redefine_classes capability not available.
 
   kErrorInternal              = -99, // Catch-all for unexpected states.
 };
@@ -154,6 +155,21 @@ class JVMTIManager {
   // Initialize() will succeed — only that the platform is capable.
   bool IsSupported() const;
 
+  // --- Phase 2: Class Redefinition ---
+
+  // Redefines a single class using JVMTI's RedefineClasses.
+  //
+  // Parameters:
+  //   class_name  — JVM internal format (e.g. "com/example/Foo$Bar").
+  //   class_bytes — New class bytecode in DEX format.
+  //   class_bytes_len — Length of class_bytes in bytes.
+  //
+  // Returns kSuccess on success, or an error code on failure.
+  // Precondition: Initialize() must have completed successfully.
+  JvmtiErrorCode RedefineClass(const std::string& class_name,
+                               const unsigned char* class_bytes,
+                               jint class_bytes_len);
+
   // --- Diagnostics ---
 
   // Returns a multi-line, human-readable diagnostic string suitable for
@@ -180,30 +196,22 @@ class JVMTIManager {
   ~JVMTIManager() = default;
 
   // -----------------------------------------------------------------------
-  // Phase-1 Capability Selection
+  // Capability Selection
   //
-  // Phase 1 goal: verify the JVMTI agent can start. We do NOT yet perform
-  // any class redefinition or transformation. Capability requests are
-  // therefore minimal.
+  // Phase 2: Requests can_redefine_classes for actual class redefinition.
   //
   // REQUESTED:
   //   can_access_local_variables
   //     - Basic, universally-supported capability on ART ≥ 26.
   //     - Proves the AddCapabilities() mechanism works end-to-end.
-  //     - Harmless — does not affect GC, JIT, or class-loading behavior.
+  //   can_redefine_classes
+  //     - Required for RedefineClasses() — the core hot-reload operation.
+  //     - Supported on ART ≥ 26 (Oreo) on standard Android builds.
+  //     - Some OEM builds disable this; capability is checked at runtime.
   //
-  // NOT REQUESTED (will request in Phase 2):
-  //   can_redefine_classes        — Needed for RedefineClasses().
+  // NOT REQUESTED (will request in future phases):
   //   can_retransform_classes     — Needed for RetransformClasses().
   //   can_generate_all_class_hook_events — Needed for ClassFileLoadHook.
-  //   can_tag_objects             — Not needed for hot-reload design.
-  //   can_get_constant_pool       — Might be useful for diagnostics;
-  //                                deferred until a concrete need exists.
-  //   can_get_bytecodes           — Same rationale.
-  //
-  // If ART rejects even this minimal set, the diagnostic output from
-  // GetDiagnostics() will help determine which capabilities are missing.
-  // -----------------------------------------------------------------------
   JvmtiErrorCode AddCapabilities();
 
   // Queries available capabilities from jvmtiEnv and logs them.

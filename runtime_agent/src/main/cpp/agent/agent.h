@@ -65,10 +65,13 @@ class Agent {
   // Multi-line diagnostic string for debugging / issue reports.
   std::string GetDiagnostics() const;
 
-  // --- Future Phase 2 API (all TODO) ---
-  // TODO(Phase 2): bool ApplyPatch(const Patch& patch);
-  // TODO(Phase 2): bool RedefineClass(const ClassChange& change);
-  // TODO(Phase 2): void RegisterCallback(HotReloadCallback* callback);
+  // --- Phase 2: Class Redefinition ---
+
+  // Redefines a single class. Delegates to JVMTIManager::RedefineClass().
+  // Returns kSuccess on success, negative error code on failure.
+  jvmti::JvmtiErrorCode RedefineClass(const std::string& class_name,
+                                      const unsigned char* class_bytes,
+                                      jint class_bytes_len);
 
  private:
   Agent() = default;

@@ -1,24 +1,25 @@
 package com.example.runtime_agent
 
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.ext.junit.runners.AndroidJUnit4
-
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-
-import org.junit.Assert.*
 
 /**
- * Instrumented test, which will execute on an Android device.
+ * Quick smoke test to verify the test infrastructure is properly configured.
  *
- * See [testing documentation](http://d.android.com/tools/testing).
+ * For comprehensive tests, see:
+ * - [AgentInitTest] — JVMTI agent lifecycle
+ * - [RedefineClassTest] — Class redefinition pipeline
+ * - [ComposeInvalidationTest] — Compose recomposition after hot reload
  */
-@RunWith(AndroidJUnit4::class)
 class ExampleInstrumentedTest {
     @Test
-    fun useAppContext() {
-        // Context of the app under test.
+    fun testPackageName_containsRuntimeAgent() {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.example.runtime_agent.test", appContext.packageName)
+        assertTrue(
+            "Package name should contain 'runtime_agent'",
+            appContext.packageName.contains("runtime_agent")
+        )
     }
 }

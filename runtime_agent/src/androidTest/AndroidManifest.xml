@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Test manifest for runtime_agent instrumentation tests.
+
+        No custom <application> or <activity> declarations needed —
+        createComposeRule() hosts Compose content directly without an Activity.
+    -->
+
+</manifest>

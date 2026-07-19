@@ -3,8 +3,7 @@
 # Builds libhotreload_agent.so, the JVMTI-based Android class-redefinition
 # engine for the Falcompose Compose Hot Reload tool.
 #
-# Phase 1 (current): Architecture scaffold — JVMTI init, diagnostics, logging.
-# Phase 2 (future):  Class redefinition via RedefineClasses / RetransformClasses.
+# Phase 2 (current): Class redefinition via RedefineClasses, JNI bridge to Kotlin.
 
 cmake_minimum_required(VERSION 3.22.1)
 
@@ -83,6 +82,10 @@ add_library(hotreload_agent SHARED ${SOURCES})
 #   #include "util/logger.h"
 #   #include "jvmti/jvmti_manager.h"
 #   #include "agent/agent.h"
+#
+# jvmti.h (JVMTI header) is provided locally in jvmti/ directory since
+# the Android NDK does not bundle it. It was sourced from the JDK include/
+# directory (standard OpenJDK distribution).
 # ---------------------------------------------------------------------------
 target_include_directories(hotreload_agent PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

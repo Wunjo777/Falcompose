@@ -42,5 +42,14 @@ std::string Agent::GetDiagnostics() const {
   return jvmti_manager_.GetDiagnostics();
 }
 
+jvmti::JvmtiErrorCode Agent::RedefineClass(
+    const std::string& class_name,
+    const unsigned char* class_bytes,
+    jint class_bytes_len) {
+  LOGI("Agent::RedefineClass — delegating to JVMTIManager: '%s' (%d bytes)",
+       class_name.c_str(), class_bytes_len);
+  return jvmti_manager_.RedefineClass(class_name, class_bytes, class_bytes_len);
+}
+
 }  // namespace agent
 }  // namespace hotreload
