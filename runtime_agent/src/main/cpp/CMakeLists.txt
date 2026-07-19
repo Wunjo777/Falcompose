@@ -1,37 +1,109 @@
-# For more information about using CMake with Android Studio, read the
-# documentation: https://d.android.com/studio/projects/add-native-code.html.
-# For more examples on how to use CMake, see https://github.com/android/ndk-samples.
+# CMakeLists.txt — HotReload Agent Native Library
+#
+# Builds libhotreload_agent.so, the JVMTI-based Android class-redefinition
+# engine for the Falcompose Compose Hot Reload tool.
+#
+# Phase 1 (current): Architecture scaffold — JVMTI init, diagnostics, logging.
+# Phase 2 (future):  Class redefinition via RedefineClasses / RetransformClasses.
 
-# Sets the minimum CMake version required for this project.
 cmake_minimum_required(VERSION 3.22.1)
 
-# Declares the project name. The project name can be accessed via ${ PROJECT_NAME},
-# Since this is the top level CMakeLists.txt, the project name is also accessible
-# with ${CMAKE_PROJECT_NAME} (both CMake variables are in-sync within the top level
-# build script scope).
-project("runtime_agent")
+project("hotreload_agent"
+        VERSION 0.1.0
+        DESCRIPTION "Falcompose HotReload JVMTI Agent"
+        LANGUAGES CXX)
 
-# Creates and names a library, sets it as either STATIC
-# or SHARED, and provides the relative paths to its source code.
-# You can define multiple libraries, and CMake builds them for you.
-# Gradle automatically packages shared libraries with your APK.
+# ---------------------------------------------------------------------------
+# C++ Standard: C++17
 #
-# In this top level CMakeLists.txt, ${CMAKE_PROJECT_NAME} is used to define
-# the target library name; in the sub-module's CMakeLists.txt, ${PROJECT_NAME}
-# is preferred for the same purpose.
-#
-# In order to load a library into your app from Java/Kotlin, you must call
-# System.loadLibrary() and pass the name of the library defined here;
-# for GameActivity/NativeActivity derived applications, the same library name must be
-# used in the AndroidManifest.xml file.
-add_library(${CMAKE_PROJECT_NAME} SHARED
-        # List C/C++ source files with relative paths to this CMakeLists.txt.
-        runtime_agent.cpp)
+# Required for:
+#   - Meyer's singleton thread-safety guarantee (§6.7 [stmt.dcl] ¶4)
+#   - std::ostringstream (diagnostics)
+#   - constexpr if (future)
+#   - Structured bindings (future)
+# ---------------------------------------------------------------------------
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)  # No GNU extensions; strict ISO C++17.
 
-# Specifies libraries CMake should link to your target library. You
-# can link libraries from various origins, such as libraries defined in this
-# build script, prebuilt third-party libraries, or Android system libraries.
-target_link_libraries(${CMAKE_PROJECT_NAME}
-        # List libraries link to the target library
-        android
-        log)
+# ---------------------------------------------------------------------------
+# Compiler Flags
+#
+# -Wall -Wextra -pedantic: Maximum useful warnings.
+#
+# NOTE: -Werror is NOT set for Phase 1 to avoid build-breakage from
+# harmless warnings during development. Enable in Phase 2.
+#
+# NOTE: -fno-exceptions and -fno-rtti are NOT set. The codebase uses
+# neither, but disabling them requires thorough verification that no
+# library dependency silently uses them.
+# ---------------------------------------------------------------------------
+add_compile_options(
+    -Wall
+    -Wextra
+    -pedantic
+)
+
+# ---------------------------------------------------------------------------
+# Source Files
+#
+# Organized by layer (bottom-up):
+#   util/   — Logger macros (header-only + placeholder .cpp).
+#   jvmti/  — JVMTIManager (JVMTI lifecycle, capabilities, diagnostics).
+#   agent/  — Agent (top-level coordinator, thin pass-through in Phase 1).
+#   jni/    — JNI bridge (JNI_OnLoad, RegisterNatives, param conversion).
+# ---------------------------------------------------------------------------
+set(SOURCES
+    # Utility layer
+    util/logger.cpp
+
+    # JVMTI layer
+    jvmti/jvmti_manager.cpp
+
+    # Agent layer
+    agent/agent.cpp
+
+    # JNI layer (entry point)
+    jni/jni_bridge.cpp
+)
+
+# ---------------------------------------------------------------------------
+# Shared Library Target
+#
+# Named "hotreload_agent" to match NativeLibraryLoader's expectation
+# in runtime_client: System.loadLibrary("hotreload_agent").
+# ---------------------------------------------------------------------------
+add_library(hotreload_agent SHARED ${SOURCES})
+
+# ---------------------------------------------------------------------------
+# Include Directories
+#
+# src/main/cpp is the project root for #include paths.
+# All includes use paths relative to this directory:
+#   #include "util/logger.h"
+#   #include "jvmti/jvmti_manager.h"
+#   #include "agent/agent.h"
+# ---------------------------------------------------------------------------
+target_include_directories(hotreload_agent PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+# ---------------------------------------------------------------------------
+# Link Libraries
+#
+#   android — Android system APIs (android_get_device_api_level, etc.).
+#   log     — liblog for __android_log_print (LOGD/I/W/E macros).
+#
+# Both are system libraries provided by the Android NDK; no additional
+# dependencies are required.
+# ---------------------------------------------------------------------------
+target_link_libraries(hotreload_agent
+    PRIVATE
+    android
+    log
+)
+
+# ---------------------------------------------------------------------------
+# Debug Build: Uncomment for verbose diagnostics during development.
+# ---------------------------------------------------------------------------
+# target_compile_definitions(hotreload_agent PRIVATE HOTRELOAD_DEBUG)
