@@ -29,3 +29,4 @@ dependencyResolutionManagement {
 rootProject.name = "Falcompose"
 include(":app")
 include(":runtime_client")
+include(":runtime_agent")
